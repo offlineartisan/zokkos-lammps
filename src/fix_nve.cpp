@@ -20,6 +20,8 @@
 #include "respa.h"
 #include "update.h"
 
+#include <cstddef>
+
 using namespace LAMMPS_NS;
 using namespace FixConst;
 
@@ -67,43 +69,99 @@ void FixNVE::init()
 
 void FixNVE::initial_integrate(int /*vflag*/)
 {
-  double dtfm;
-
   // update v and x of atoms in group
 
-  double **x = atom->x;
-  double **v = atom->v;
-  double **f = atom->f;
-  double *rmass = atom->rmass;
-  double *mass = atom->mass;
-  int *type = atom->type;
-  int *mask = atom->mask;
   int nlocal = atom->nlocal;
   if (igroup == atom->firstgroup) nlocal = atom->nfirst;
+  if (nlocal <= 0) return;
+
+  double * _noalias x0 = atom->x[0];
+  double * _noalias v0 = atom->v[0];
+  const double * _noalias f0 = atom->f[0];
+  const int * _noalias mask = atom->mask;
+  const int gbit = groupbit;
+  const double dtf_loc = dtf;
+  const double dtv_loc = dtv;
+  const double * _noalias rmass = atom->rmass;
 
   if (rmass) {
-    for (int i = 0; i < nlocal; i++)
-      if (mask[i] & groupbit) {
-        dtfm = dtf / rmass[i];
-        v[i][0] += dtfm * f[i][0];
-        v[i][1] += dtfm * f[i][1];
-        v[i][2] += dtfm * f[i][2];
-        x[i][0] += dtv * v[i][0];
-        x[i][1] += dtv * v[i][1];
-        x[i][2] += dtv * v[i][2];
+    for (int i = 0; i < nlocal; i++) {
+      if (mask[i] & gbit) {
+        const ptrdiff_t i3 = static_cast<ptrdiff_t>(i) * 3;
+        const double dtfm = dtf_loc / rmass[i];
+        const double vx = v0[i3] + dtfm * f0[i3];
+        const double vy = v0[i3 + 1] + dtfm * f0[i3 + 1];
+        const double vz = v0[i3 + 2] + dtfm * f0[i3 + 2];
+        v0[i3] = vx;
+        v0[i3 + 1] = vy;
+        v0[i3 + 2] = vz;
+        x0[i3] += dtv_loc * vx;
+        x0[i3 + 1] += dtv_loc * vy;
+        x0[i3 + 2] += dtv_loc * vz;
       }
+    }
 
   } else {
-    for (int i = 0; i < nlocal; i++)
-      if (mask[i] & groupbit) {
-        dtfm = dtf / mass[type[i]];
-        v[i][0] += dtfm * f[i][0];
-        v[i][1] += dtfm * f[i][1];
-        v[i][2] += dtfm * f[i][2];
-        x[i][0] += dtv * v[i][0];
-        x[i][1] += dtv * v[i][1];
-        x[i][2] += dtv * v[i][2];
+    const double * _noalias mass = atom->mass;
+    const int * _noalias type = atom->type;
+    const int ntypes = atom->ntypes;
+    const int *mass_setflag = atom->mass_setflag;
+    constexpr int kMaxCachedTypes = 64;
+
+    if (ntypes == 1 && (!mass_setflag || mass_setflag[1])) {
+      const double dtfm = dtf_loc / mass[1];
+      for (int i = 0; i < nlocal; i++) {
+        if (mask[i] & gbit) {
+          const ptrdiff_t i3 = static_cast<ptrdiff_t>(i) * 3;
+          const double vx = v0[i3] + dtfm * f0[i3];
+          const double vy = v0[i3 + 1] + dtfm * f0[i3 + 1];
+          const double vz = v0[i3 + 2] + dtfm * f0[i3 + 2];
+          v0[i3] = vx;
+          v0[i3 + 1] = vy;
+          v0[i3 + 2] = vz;
+          x0[i3] += dtv_loc * vx;
+          x0[i3 + 1] += dtv_loc * vy;
+          x0[i3 + 2] += dtv_loc * vz;
+        }
       }
+    } else if (ntypes > 1 && ntypes <= kMaxCachedTypes) {
+      double dtfm_tab[kMaxCachedTypes + 1];
+      dtfm_tab[0] = 0.0;
+      for (int t = 1; t <= ntypes; t++) {
+        dtfm_tab[t] = (!mass_setflag || mass_setflag[t]) ? (dtf_loc / mass[t]) : 0.0;
+      }
+      for (int i = 0; i < nlocal; i++) {
+        if (mask[i] & gbit) {
+          const ptrdiff_t i3 = static_cast<ptrdiff_t>(i) * 3;
+          const double dtfm = dtfm_tab[type[i]];
+          const double vx = v0[i3] + dtfm * f0[i3];
+          const double vy = v0[i3 + 1] + dtfm * f0[i3 + 1];
+          const double vz = v0[i3 + 2] + dtfm * f0[i3 + 2];
+          v0[i3] = vx;
+          v0[i3 + 1] = vy;
+          v0[i3 + 2] = vz;
+          x0[i3] += dtv_loc * vx;
+          x0[i3 + 1] += dtv_loc * vy;
+          x0[i3 + 2] += dtv_loc * vz;
+        }
+      }
+    } else {
+      for (int i = 0; i < nlocal; i++) {
+        if (mask[i] & gbit) {
+          const ptrdiff_t i3 = static_cast<ptrdiff_t>(i) * 3;
+          const double dtfm = dtf_loc / mass[type[i]];
+          const double vx = v0[i3] + dtfm * f0[i3];
+          const double vy = v0[i3 + 1] + dtfm * f0[i3 + 1];
+          const double vz = v0[i3 + 2] + dtfm * f0[i3 + 2];
+          v0[i3] = vx;
+          v0[i3 + 1] = vy;
+          v0[i3 + 2] = vz;
+          x0[i3] += dtv_loc * vx;
+          x0[i3 + 1] += dtv_loc * vy;
+          x0[i3 + 2] += dtv_loc * vz;
+        }
+      }
+    }
   }
 }
 
@@ -111,36 +169,73 @@ void FixNVE::initial_integrate(int /*vflag*/)
 
 void FixNVE::final_integrate()
 {
-  double dtfm;
-
   // update v of atoms in group
 
-  double **v = atom->v;
-  double **f = atom->f;
-  double *rmass = atom->rmass;
-  double *mass = atom->mass;
-  int *type = atom->type;
-  int *mask = atom->mask;
   int nlocal = atom->nlocal;
   if (igroup == atom->firstgroup) nlocal = atom->nfirst;
+  if (nlocal <= 0) return;
+
+  double * _noalias v0 = atom->v[0];
+  const double * _noalias f0 = atom->f[0];
+  const int * _noalias mask = atom->mask;
+  const int gbit = groupbit;
+  const double dtf_loc = dtf;
+  const double * _noalias rmass = atom->rmass;
 
   if (rmass) {
-    for (int i = 0; i < nlocal; i++)
-      if (mask[i] & groupbit) {
-        dtfm = dtf / rmass[i];
-        v[i][0] += dtfm * f[i][0];
-        v[i][1] += dtfm * f[i][1];
-        v[i][2] += dtfm * f[i][2];
+    for (int i = 0; i < nlocal; i++) {
+      if (mask[i] & gbit) {
+        const ptrdiff_t i3 = static_cast<ptrdiff_t>(i) * 3;
+        const double dtfm = dtf_loc / rmass[i];
+        v0[i3] += dtfm * f0[i3];
+        v0[i3 + 1] += dtfm * f0[i3 + 1];
+        v0[i3 + 2] += dtfm * f0[i3 + 2];
       }
+    }
 
   } else {
-    for (int i = 0; i < nlocal; i++)
-      if (mask[i] & groupbit) {
-        dtfm = dtf / mass[type[i]];
-        v[i][0] += dtfm * f[i][0];
-        v[i][1] += dtfm * f[i][1];
-        v[i][2] += dtfm * f[i][2];
+    const double * _noalias mass = atom->mass;
+    const int * _noalias type = atom->type;
+    const int ntypes = atom->ntypes;
+    const int *mass_setflag = atom->mass_setflag;
+    constexpr int kMaxCachedTypes = 64;
+
+    if (ntypes == 1 && (!mass_setflag || mass_setflag[1])) {
+      const double dtfm = dtf_loc / mass[1];
+      for (int i = 0; i < nlocal; i++) {
+        if (mask[i] & gbit) {
+          const ptrdiff_t i3 = static_cast<ptrdiff_t>(i) * 3;
+          v0[i3] += dtfm * f0[i3];
+          v0[i3 + 1] += dtfm * f0[i3 + 1];
+          v0[i3 + 2] += dtfm * f0[i3 + 2];
+        }
       }
+    } else if (ntypes > 1 && ntypes <= kMaxCachedTypes) {
+      double dtfm_tab[kMaxCachedTypes + 1];
+      dtfm_tab[0] = 0.0;
+      for (int t = 1; t <= ntypes; t++) {
+        dtfm_tab[t] = (!mass_setflag || mass_setflag[t]) ? (dtf_loc / mass[t]) : 0.0;
+      }
+      for (int i = 0; i < nlocal; i++) {
+        if (mask[i] & gbit) {
+          const ptrdiff_t i3 = static_cast<ptrdiff_t>(i) * 3;
+          const double dtfm = dtfm_tab[type[i]];
+          v0[i3] += dtfm * f0[i3];
+          v0[i3 + 1] += dtfm * f0[i3 + 1];
+          v0[i3 + 2] += dtfm * f0[i3 + 2];
+        }
+      }
+    } else {
+      for (int i = 0; i < nlocal; i++) {
+        if (mask[i] & gbit) {
+          const ptrdiff_t i3 = static_cast<ptrdiff_t>(i) * 3;
+          const double dtfm = dtf_loc / mass[type[i]];
+          v0[i3] += dtfm * f0[i3];
+          v0[i3 + 1] += dtfm * f0[i3 + 1];
+          v0[i3 + 2] += dtfm * f0[i3 + 2];
+        }
+      }
+    }
   }
 }
 

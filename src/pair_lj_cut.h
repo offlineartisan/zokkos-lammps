@@ -55,6 +55,9 @@ class PairLJCut : public Pair {
   double *cut_respa;
 
   virtual void allocate();
+
+ private:
+  template <int EVFLAG, int EFLAG, int NEWTON_PAIR> void eval();
 };
 
 }    // namespace LAMMPS_NS

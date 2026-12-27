@@ -29,6 +29,7 @@
 #include "update.h"
 
 #include <cmath>
+#include <cstddef>
 #include <cstring>
 
 using namespace LAMMPS_NS;
@@ -70,74 +71,189 @@ PairLJCut::~PairLJCut()
 
 void PairLJCut::compute(int eflag, int vflag)
 {
-  int i, j, ii, jj, inum, jnum, itype, jtype;
-  double xtmp, ytmp, ztmp, delx, dely, delz, evdwl, fpair;
-  double rsq, r2inv, r6inv, forcelj, factor_lj;
-  int *ilist, *jlist, *numneigh, **firstneigh;
-
-  evdwl = 0.0;
   ev_init(eflag, vflag);
 
-  double **x = atom->x;
-  double **f = atom->f;
-  int *type = atom->type;
-  int nlocal = atom->nlocal;
-  double *special_lj = force->special_lj;
-  int newton_pair = force->newton_pair;
-
-  inum = list->inum;
-  ilist = list->ilist;
-  numneigh = list->numneigh;
-  firstneigh = list->firstneigh;
-
-  // loop over neighbors of my atoms
-
-  for (ii = 0; ii < inum; ii++) {
-    i = ilist[ii];
-    xtmp = x[i][0];
-    ytmp = x[i][1];
-    ztmp = x[i][2];
-    itype = type[i];
-    jlist = firstneigh[i];
-    jnum = numneigh[i];
-
-    for (jj = 0; jj < jnum; jj++) {
-      j = jlist[jj];
-      factor_lj = special_lj[sbmask(j)];
-      j &= NEIGHMASK;
-
-      delx = xtmp - x[j][0];
-      dely = ytmp - x[j][1];
-      delz = ztmp - x[j][2];
-      rsq = delx * delx + dely * dely + delz * delz;
-      jtype = type[j];
-
-      if (rsq < cutsq[itype][jtype]) {
-        r2inv = 1.0 / rsq;
-        r6inv = r2inv * r2inv * r2inv;
-        forcelj = r6inv * (lj1[itype][jtype] * r6inv - lj2[itype][jtype]);
-        fpair = factor_lj * forcelj * r2inv;
-
-        f[i][0] += delx * fpair;
-        f[i][1] += dely * fpair;
-        f[i][2] += delz * fpair;
-        if (newton_pair || j < nlocal) {
-          f[j][0] -= delx * fpair;
-          f[j][1] -= dely * fpair;
-          f[j][2] -= delz * fpair;
-        }
-
-        if (eflag) {
-          evdwl = r6inv * (lj3[itype][jtype] * r6inv - lj4[itype][jtype]) - offset[itype][jtype];
-          evdwl *= factor_lj;
-        }
-
-        if (evflag) ev_tally(i, j, nlocal, newton_pair, evdwl, 0.0, fpair, delx, dely, delz);
+  if (list->inum > 0) {
+    if (evflag) {
+      if (eflag) {
+        if (force->newton_pair)
+          eval<1, 1, 1>();
+        else
+          eval<1, 1, 0>();
+      } else {
+        if (force->newton_pair)
+          eval<1, 0, 1>();
+        else
+          eval<1, 0, 0>();
       }
+    } else {
+      if (force->newton_pair)
+        eval<0, 0, 1>();
+      else
+        eval<0, 0, 0>();
     }
   }
 
   if (vflag_fdotr) virial_fdotr_compute();
+}
+
+/* ---------------------------------------------------------------------- */
+
+template <int EVFLAG, int EFLAG, int NEWTON_PAIR> void PairLJCut::eval()
+{
+  const double * _noalias x0 = atom->x[0];
+  double * _noalias f0 = atom->f[0];
+  const int * _noalias type = atom->type;
+  const int nlocal = atom->nlocal;
+  const double * _noalias special_lj = force->special_lj;
+  const bool unit_special0 = (special_lj[0] == 1.0);
+
+  const int inum = list->inum;
+  const int * _noalias ilist = list->ilist;
+  const int * _noalias numneigh = list->numneigh;
+  int *const * _noalias firstneigh = list->firstneigh;
+
+  // loop over neighbors of my atoms
+
+  if (atom->ntypes == 1) {
+    const double cutsq11 = cutsq[1][1];
+    const double lj1_11 = lj1[1][1];
+    const double lj2_11 = lj2[1][1];
+    const double lj3_11 = EFLAG ? lj3[1][1] : 0.0;
+    const double lj4_11 = EFLAG ? lj4[1][1] : 0.0;
+    const double offset_11 = EFLAG ? offset[1][1] : 0.0;
+
+    for (int ii = 0; ii < inum; ii++) {
+      const int i = ilist[ii];
+      const ptrdiff_t i3 = static_cast<ptrdiff_t>(i) * 3;
+      const double xtmp = x0[i3];
+      const double ytmp = x0[i3 + 1];
+      const double ztmp = x0[i3 + 2];
+      const int * _noalias jlist = firstneigh[i];
+      const int jnum = numneigh[i];
+
+      double fxtmp = f0[i3];
+      double fytmp = f0[i3 + 1];
+      double fztmp = f0[i3 + 2];
+
+      for (int jj = 0; jj < jnum; jj++) {
+        const int jraw = jlist[jj];
+        const int j = jraw & NEIGHMASK;
+        const ptrdiff_t j3 = static_cast<ptrdiff_t>(j) * 3;
+
+        const double delx = xtmp - x0[j3];
+        const double dely = ytmp - x0[j3 + 1];
+        const double delz = ztmp - x0[j3 + 2];
+        const double rsq = delx * delx + dely * dely + delz * delz;
+
+        if (rsq < cutsq11) {
+          const double r2inv = 1.0 / rsq;
+          const double r6inv = r2inv * r2inv * r2inv;
+          const double forcelj = r6inv * (lj1_11 * r6inv - lj2_11);
+          const int sbindex = sbmask(jraw);
+          double fpair;
+          double evdwl = 0.0;
+
+          if (sbindex == 0 && unit_special0) {
+            fpair = forcelj * r2inv;
+            if (EFLAG) evdwl = r6inv * (lj3_11 * r6inv - lj4_11) - offset_11;
+          } else {
+            const double factor_lj = special_lj[sbindex];
+            fpair = factor_lj * forcelj * r2inv;
+            if (EFLAG) {
+              evdwl = r6inv * (lj3_11 * r6inv - lj4_11) - offset_11;
+              evdwl *= factor_lj;
+            }
+          }
+
+          fxtmp += delx * fpair;
+          fytmp += dely * fpair;
+          fztmp += delz * fpair;
+          if (NEWTON_PAIR || j < nlocal) {
+            f0[j3] -= delx * fpair;
+            f0[j3 + 1] -= dely * fpair;
+            f0[j3 + 2] -= delz * fpair;
+          }
+
+          if (EVFLAG) ev_tally(i, j, nlocal, NEWTON_PAIR, evdwl, 0.0, fpair, delx, dely, delz);
+        }
+      }
+
+      f0[i3] = fxtmp;
+      f0[i3 + 1] = fytmp;
+      f0[i3 + 2] = fztmp;
+    }
+    return;
+  }
+
+  for (int ii = 0; ii < inum; ii++) {
+    const int i = ilist[ii];
+    const ptrdiff_t i3 = static_cast<ptrdiff_t>(i) * 3;
+    const double xtmp = x0[i3];
+    const double ytmp = x0[i3 + 1];
+    const double ztmp = x0[i3 + 2];
+    const int itype = type[i];
+    const double * _noalias cutsqi = cutsq[itype];
+    const double * _noalias lj1i = lj1[itype];
+    const double * _noalias lj2i = lj2[itype];
+    const double * _noalias lj3i = EFLAG ? lj3[itype] : nullptr;
+    const double * _noalias lj4i = EFLAG ? lj4[itype] : nullptr;
+    const double * _noalias offseti = EFLAG ? offset[itype] : nullptr;
+    const int * _noalias jlist = firstneigh[i];
+    const int jnum = numneigh[i];
+
+    double fxtmp = f0[i3];
+    double fytmp = f0[i3 + 1];
+    double fztmp = f0[i3 + 2];
+
+    for (int jj = 0; jj < jnum; jj++) {
+      const int jraw = jlist[jj];
+      const int j = jraw & NEIGHMASK;
+      const ptrdiff_t j3 = static_cast<ptrdiff_t>(j) * 3;
+
+      const double delx = xtmp - x0[j3];
+      const double dely = ytmp - x0[j3 + 1];
+      const double delz = ztmp - x0[j3 + 2];
+      const double rsq = delx * delx + dely * dely + delz * delz;
+      const int jtype = type[j];
+
+      if (rsq < cutsqi[jtype]) {
+        const double r2inv = 1.0 / rsq;
+        const double r6inv = r2inv * r2inv * r2inv;
+        const double forcelj = r6inv * (lj1i[jtype] * r6inv - lj2i[jtype]);
+        const int sbindex = sbmask(jraw);
+        double fpair;
+        double evdwl = 0.0;
+
+        if (sbindex == 0 && unit_special0) {
+          fpair = forcelj * r2inv;
+          if (EFLAG) evdwl = r6inv * (lj3i[jtype] * r6inv - lj4i[jtype]) - offseti[jtype];
+        } else {
+          const double factor_lj = special_lj[sbindex];
+          fpair = factor_lj * forcelj * r2inv;
+          if (EFLAG) {
+            evdwl = r6inv * (lj3i[jtype] * r6inv - lj4i[jtype]) - offseti[jtype];
+            evdwl *= factor_lj;
+          }
+        }
+
+        fxtmp += delx * fpair;
+        fytmp += dely * fpair;
+        fztmp += delz * fpair;
+        if (NEWTON_PAIR || j < nlocal) {
+          f0[j3] -= delx * fpair;
+          f0[j3 + 1] -= dely * fpair;
+          f0[j3 + 2] -= delz * fpair;
+        }
+
+        if (EVFLAG) ev_tally(i, j, nlocal, NEWTON_PAIR, evdwl, 0.0, fpair, delx, dely, delz);
+      }
+    }
+
+    f0[i3] = fxtmp;
+    f0[i3 + 1] = fytmp;
+    f0[i3 + 2] = fztmp;
+  }
 }
 
 /* ---------------------------------------------------------------------- */
